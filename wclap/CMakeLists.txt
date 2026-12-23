@@ -7,7 +7,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CIRCUIT_FORGE "${CMAKE_CURRENT_LIST_DIR}/../../circuit-forge" CACHE PATH "circuit-forge checkout")
-set(CIRCUIT_FORGE_CLAP "" CACHE PATH "CLAP 1.2.10 include directory")
 set(CIRCUIT_FORGE_EXCEPTIONS OFF CACHE BOOL "The effects neither throw nor catch")
 include("${CIRCUIT_FORGE}/cmake/circuit-forge.cmake")
 

@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Signalsmith Basics</title>
+    <!--
+        The editor of the Signalsmith Basics effects. One card per effect, laid out at 176 px high (openDAW's device
+        panel) and zoomed to the window: the display, then the controls. The design follows docs/device-panel-design.md.
+
+        #<effect> shows that effect's card (the plugin's page); without one (or with ?preview) all seven with simulated
+        signals.
+    -->
+    <link rel="stylesheet" href="opendaw-page/panel.css">
+    <style>
+        body.preview {overflow: auto; background: var(--studio)}
+        #stage {position: absolute; left: 0; top: 0; transform-origin: 0 0}
+        body.preview #stage {position: static; padding: 20px 24px 40px; transform: none}
+        .shelf {display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px}
+        .device > .caption {font-size: 8px; color: var(--shadow); opacity: 0.6; margin: 0 0 5px 1px; letter-spacing: 0.04em}
+    </style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="opendaw-page/panel.js"></script>
+<script>
+    // --- parameters ---------------------------------------------------------------------------------------------
+    // As plugin/basics.cpp: a range parameter's host value is its knob position (0..1), mapped to the effect's value
+    // through STFX's three points (low at 0, mid at 0.5, high at 1); the shift has the frequency shifter's control
+    // curve; a stepped parameter's host value is the step. card.value(key) is the effect's value, in its own units
+    // (linear gains, ratios, ms, Hz), the displays compute with those. Ids are Signalsmith's, Dynamics' are FNV-1a
+    // hashes of the state paths.
+
+    const fnv1a = text => {
+        let hash = 0x811c9dc5
+        for (const letter of new TextEncoder().encode(text)) {hash = Math.imul(hash ^ letter, 16777619) >>> 0}
+        return hash
+    }
+    const range = (id, key, label, low, mid, high, value, text, extra = {}) =>
+        ({id: id ?? fnv1a(key), key, label, kind: "range", low, mid, high, value, text, ...extra})
+    const stepped = (id, key, label, low, high, value, labels) =>
+        ({id: id ?? fnv1a(key), key, label, kind: "steps", low, high, value, labels, text: "steps"})
+    const dB = db => Math.pow(10, db / 20)
+
+    // Per effect: the display's width, the parameters (as the plugin's, in its order) and the layout of the controls,
+    // left to right. A layout column is the large main knob, knobs in rows (three, or two for a square of four), a
+    // stack (small knobs and a choice, top to bottom) or parameter rows (null: a gap between groups); "corner" puts a
+    // lone parameter in the display's corner. Knob sizes: L the main control, M the rest, S secondary trims.
+    const EFFECTS = {
+        analyser: {
+            title: "Analyser", width: 338, screen: 330,
+            params: [range(2639851652, "barkResolution", "Res", 2, 10, 25, 10, "plain0")],
+            layout: [], corner: "barkResolution"
+        },
+        chorus: {
+            title: "Chorus", width: 260, screen: 150,
+            params: [
+                range(1223226259, "mix", "Mix", 0, 0.5, 1, 0.6, "percent"),
+                range(1841279726, "depthMs", "Depth", 2, 15, 50, 15, "ms"),
+                range(2967225864, "detune", "Detune", 1, 8, 50, 5, "cents"),
+                range(3972183190, "stereo", "Stereo", 0, 0.5, 1.5, 1, "percent")
+            ],
+            layout: [{large: "depthMs"}, {knobs: [["detune", "M"], ["stereo", "M"], ["mix", "M"]]}]
+        },
+        crunch: {
+            title: "Crunch", width: 284, screen: 140,
+            params: [
+                range(2943184073, "drive", "Drive", dB(-12), 4, dB(40), 4, "gain"),
+                range(481700, "fuzz", "Fuzz", 0, 0.5, 1, 0, "percent"),
+                range(4249490896, "toneHz", "Tone", 100, 4000, 20000, 2000, "hz"),
+                range(1100269863, "cutHz", "Cut", 20, 100, 500, 50, "hz"),
+                range(2537258908, "outGain", "Out", dB(-12), 1, dB(24), 1, "gain")
+            ],
+            layout: [{large: "drive"}, {knobs: [["fuzz", "M"], ["toneHz", "M"]], rows: 2},
+                {knobs: [["cutHz", "M"], ["outGain", "M"]], rows: 2}]
+        },
+        dynamics: {
+            title: "Dynamics", width: 374, screen: 150,
+            params: [
+                range(null, "compressor/limitDb", "Thresh", -60, -30, 0, -20, "db"),
+                range(null, "compressor/invRatio", "Ratio", 1, 0.5, 0, 0.5, "invratio"),
+                stepped(null, "compressor/autoGain", "Auto Gain", 0, 1, 1, ["Off", "On"]),
+                range(null, "compressor/makeupDb", "Makeup", 0, 6, 20, 0, "dboff"),
+                range(null, "expander/limitDb", "Expand", -60, -30, 0, -40, "db"),
+                range(null, "expander/ratio", "Exp Ratio", 1, 2, 10, 1, "ratio"),
+                range(null, "gate/limitDb", "Gate", -80, -40, 0, -80, "db"),
+                range(null, "gate/hysteresis", "Hysteresis", 0, 3, 12, 3, "db"),
+                range(null, "kneeDb", "Knee", 0, 3, 12, 3, "db"),
+                range(null, "timing/lookaheadMs", "Lookahead", 0, 5, 20, 0, "ms"),
+                range(null, "timing/attackMs", "Attack", 1, 20, 50, 20, "ms"),
+                range(null, "timing/releaseMs", "Release", 20, 100, 250, 150, "ms"),
+                range(1223226259, "mix", "Mix", 0, 0.5, 1, 1, "percent")
+            ],
+            layout: [{large: "compressor/limitDb"},
+                {knobs: [["compressor/invRatio", "M"], ["compressor/makeupDb", "M"], ["mix", "M"]]},
+                {labels: ["kneeDb", "compressor/autoGain", null, "timing/attackMs", "timing/releaseMs", "timing/lookaheadMs",
+                    null, "expander/limitDb", "expander/ratio", "gate/limitDb", "gate/hysteresis"]}]
+        },
+        "freq-shifter": {
+            title: "Frequency Shifter", width: 246, screen: 170,
+            params: [
+                range(1223226259, "mix", "Mix", 0, 0.5, 1, 1, "percent"),
+                range(2301226280, "shiftHz", "Shift", -1000, 0, 1000, 50, "shift", {kind: "shift", bipolar: true}),
+                // its steps say what it does: no name
+                stepped(3716977271, "reflect", "", 0, 3, 0, ["Pass", "Reflect", "Duplicate", "Both"])
+            ],
+            layout: [{stack: [["shiftHz", "S"], ["reflect"], ["mix", "S"]]}]
+        },
+        limiter: {
+            title: "Limiter", width: 322, screen: 160,
+            params: [
+                range(224108168, "inputGain", "Pre-Gain", dB(-12), 1, dB(24), 1, "gain"),
+                range(1951529716, "outputLimit", "Limit", dB(-24), dB(-12), 1, dB(-3), "gain"),
+                range(274825181, "attackMs", "Attack", 1, 10, 50, 20, "ms"),
+                range(1212264141, "holdMs", "Hold", 0, 10, 50, 0, "ms"),
+                range(1417304825, "releaseMs", "Release", 0, 10, 250, 0, "ms"),
+                stepped(870994041, "smoothingStages", "Smooth", 1, 2, 1, ["Rect", "Double"]),
+                range(2439531228, "linkChannels", "Link", 0, 0.5, 1, 0.5, "percent")
+            ],
+            layout: [{large: "outputLimit"}, {knobs: [["attackMs", "M"], ["holdMs", "M"], ["releaseMs", "M"]]},
+                {knobs: [["inputGain", "M"], ["linkChannels", "S"], ["smoothingStages", "M"]]}]
+        },
+        reverb: {
+            title: "Reverb", width: 382, screen: 170,
+            params: [
+                range(1015595465, "dry", "Dry", 0, 1, 4, 1, "gain"),
+                range(3538153984, "wet", "Wet", 0, 1, 4, 0.5, "gain"),
+                range(2974242839, "roomMs", "Room", 10, 100, 200, 80, "ms"),
+                range(1506047092, "rt20", "Decay", 0.01, 2, 30, 1, "sec"),
+                range(867170651, "early", "Early", 0, 1, 2.5, 1.5, "percent"),
+                range(2967225864, "detune", "Detune", 0, 5, 50, 2, "plain1"),
+                range(2342541086, "lowCutHz", "Low Cut", 10, 80, 500, 80, "hz"),
+                range(1970510480, "lowDampRate", "Low Damp", 1, 2, 10, 1.5, "times"),
+                range(1157094815, "highCutHz", "High Cut", 1000, 5000, 20000, 12000, "hz"),
+                range(2716295038, "highDampRate", "High Damp", 1, 2, 10, 2.5, "times")
+            ],
+            layout: [{large: "rt20"}, {knobs: [["roomMs", "M"], ["dry", "M"], ["wet", "M"]]},
+                {labels: ["early", "detune", null, "lowCutHz", "lowDampRate", null, "highCutHz", "highDampRate"]}]
+        }
+    }
+    const ORDER = ["chorus", "crunch", "dynamics", "freq-shifter", "limiter", "reverb", "analyser"]
+
+    const {clamp, ink, gridLine, caption, trace, dot} = OpenDAWPanel
+
+    // host value <-> the effect's value
+    const toEffect = (p, host) => {
+        switch (p.kind) {
+            case "steps": return Math.round(clamp(host, p.low, p.high))
+            case "shift": {
+                const x = clamp(host, 0, 1) * 2 - 1
+                return 100 * x / (1.1 - x * x)
+            }
+            default: {
+                const u = clamp(host, 0, 1), s = (p.mid - p.low) / (p.high - p.mid)
+                return p.low + (p.high - p.low) * u * s / (1 - u + u * s)
+            }
+        }
+    }
+    const toHost = (p, value) => {
+        switch (p.kind) {
+            case "steps": return Math.round(clamp(value, p.low, p.high))
+            case "shift": {
+                if (Math.abs(value) < 1e-9) {return 0.5}
+                const x = (Math.sqrt(2500 + 1.1 * value * value) - 50) / value
+                return clamp((x + 1) / 2, 0, 1)
+            }
+            default: {
+                const s = (p.mid - p.low) / (p.high - p.mid), f = (value - p.low) / (p.high - p.low)
+                const u = f / (s - f * s + f)
+                return Number.isFinite(u) ? clamp(u, 0, 1) : 0
+            }
+        }
+    }
+
+    const digits = value => Math.abs(value) < 10 ? 1 : 0
+    const hz = value => Math.abs(value) >= 1000
+        ? `${(value / 1000).toFixed(Math.abs(value) >= 10000 ? 1 : 2)} kHz` : `${value.toFixed(digits(value))} Hz`
+    // the effect's value as the readout shows it
+    const format = (p, value) => {
+        switch (p.text) {
+            case "steps": return p.labels[Math.round(value - p.low)]
+            case "percent": return `${(value * 100).toFixed(0)}%`
+            case "gain": {
+                if (value <= 0) {return "off"}
+                const db = 20 * Math.log10(value)
+                return `${db > 0.05 ? "+" : ""}${db.toFixed(1)} dB`
+            }
+            case "db": return `${value > 0.05 ? "+" : ""}${value.toFixed(1)} dB`
+            case "dboff": return value <= 0 ? "off" : `+${value.toFixed(1)} dB`
+            case "hz": return hz(value)
+            case "shift": return `${value > 0 ? "+" : ""}${hz(value)}`
+            case "ms": return value >= 999.5 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(digits(value))} ms`
+            case "sec": return value < 0.9995 ? `${(value * 1000).toFixed(0)} ms` : `${value.toFixed(digits(value))} s`
+            case "cents": return `${value.toFixed(digits(value))} ct`
+            case "ratio": return `${value.toFixed(1)} : 1`
+            case "invratio": return value <= 1e-6 ? "∞ : 1" : `${(1 / value).toFixed(1)} : 1`
+            case "times": return `${value.toFixed(1)}x`
+            case "plain0": return value.toFixed(0)
+            default: return value.toFixed(1)
+        }
+    }
+
+    // --- displays -----------------------------------------------------------------------------------------------
+    // drawn with OpenDAWPanel's kit (ink, caption, trace, dot, gridLine), on a canvas it has cleared
+
+    const gainToDb = gain => 20 * Math.log10(Math.max(gain, 1e-12))
+    const dbToGain = db => Math.pow(10, db / 20)
+
+    const PAD = 2
+    const DISPLAYS = {
+        // the six delay taps sweeping across the depth, one lane each, wet voices fanning out with stereo
+        chorus: (context, width, height, card) => {
+            const depth = card.value("depthMs")
+            // the whole depth range, so the taps move and the axis stays
+            const max = 50, tick = 10
+            const left = PAD + 3, right = width - PAD - 18, top = PAD + 2, bottom = height - 14
+            const x = ms => left + (right - left) * ms / max
+            for (let ms = 0; ms <= max; ms += tick) {
+                gridLine(context, x(ms), top, x(ms), bottom)
+                caption(context, ms === max ? `${ms}` : `${ms}`, x(ms), height - 5, "center", 0.7)
+                if (ms === max) {caption(context, "ms", x(ms) + 6, height - 5, "left", 0.7)}
+            }
+            gridLine(context, x(depth), top, x(depth), bottom, true)
+            const offsets = [[-0.267409, 0.195109], [-0.680406, -0.363478], [0.802226, 0.551654],
+                [0.188176, -0.980498], [0.973565, -0.204023], [-0.742801, 0.669512]]
+            const lane = (bottom - top) / 6
+            offsets.forEach(([re, im], index) => {
+                const y = top + lane * (index + 0.5)
+                const at = phase => {
+                    const osc = Math.cos(phase * 2 * Math.PI) * re - Math.sin(phase * 2 * Math.PI) * im
+                    return x(depth * 0.5 * (1 + osc))
+                }
+                // the lane's sweep (0 to the depth), then a fading tail behind the tap
+                context.fillStyle = "transparent"
+                context.fillRect(x(0), y - 1.5, x(depth) - x(0), 3)
+                context.save()
+                context.shadowColor = ink(0.65)
+                context.shadowBlur = 0
+                for (let step = 18; step >= 1; step--) {
+                    context.globalAlpha = 0.5 * (1 - step / 19)
+                    context.fillStyle = ink(0.65)
+                    context.beginPath()
+                    context.arc(at(card.meters.phase - step * 0.004), y, 1.3, 0, Math.PI * 2)
+                    context.fill()
+                }
+                context.restore()
+                dot(context, at(card.meters.phase), y, 2.2)
+            })
+        },
+        // the shaper's transfer curve at this drive and fuzz, the input's peak riding on it
+        crunch: (context, width, height, card) => {
+            const drive = card.value("drive"), fuzz = card.value("fuzz")
+            const cut = card.value("cutHz"), out = card.value("outGain")
+            const positive = 1 + fuzz - fuzz * fuzz, negative = 1 - fuzz - fuzz * fuzz
+            const average = range => Math.log(Math.sqrt(1 + range * range) + range) / range
+            const norm = drive * average(0.1 * (1 - cut / (cut + 200)) * drive)
+            const shape = input => {
+                const x = input * drive
+                return out * x * (x >= 0 ? positive : negative) / Math.sqrt(1 + x * x) / norm
+            }
+            const cx = width / 2, cy = height / 2, sx = (width - 2 * PAD) / 2, sy = (height - 2 * PAD) / 2
+            for (let index = -1; index <= 1; index++) {
+                gridLine(context, cx + index * sx / 2, PAD, cx + index * sx / 2, height - PAD, index === 0 || "grid")
+                gridLine(context, PAD, cy + index * sy / 2, width - PAD, cy + index * sy / 2, index === 0 || "grid")
+            }
+            const peak = Math.max(Math.abs(shape(1.25)), Math.abs(shape(-1.25)), 0.02) * 1.15
+            const y = value => cy - clamp(value / peak, -1.08, 1.08) * sy
+            const points = []
+            for (let index = 0; index <= 120; index++) {
+                const input = index / 60 - 1
+                points.push([cx + input * sx, y(shape(input * 1.25))])
+            }
+            trace(context, points)
+            const level = clamp(card.meters.input, 0, 1)
+            dot(context, cx + level * sx, y(shape(level * 1.25)))
+            caption(context, "In", width - PAD - 1, cy - 2, "right", 0.6)
+            caption(context, "Out", cx + 3, PAD + 6, "left", 0.6)
+        },
+        // input level to output level in dB: threshold, ratio, knee, expander and gate; the detector's level as a dot,
+        // the gain reduction as a bar at the right
+        dynamics: (context, width, height, card) => {
+            const v = key => card.value(key)
+            const invRatio = v("compressor/invRatio"), ratio = v("expander/ratio")
+            const knee = v("kneeDb"), comp = v("compressor/limitDb"), expand = v("expander/limitDb"), gate = v("gate/limitDb")
+            const mapDb = (inDb, gateOpen = true) => {
+                let outDb = inDb + v("compressor/makeupDb")
+                if (inDb > comp) {outDb += (inDb - comp) * (invRatio - 1)}
+                if (inDb < expand) {outDb += (inDb - expand) * (ratio - 1)}
+                let distance = Math.abs(inDb - comp)
+                if (distance < knee) {outDb += (invRatio - 1) * Math.pow(knee - distance, 3) / (6 * knee * knee)}
+                distance = Math.abs(inDb - expand)
+                if (distance < knee) {outDb += (1 - ratio) * Math.pow(knee - distance, 3) / (6 * knee * knee)}
+                if (inDb < gate + (gateOpen ? 0 : v("gate/hysteresis"))) {outDb -= 1000}
+                return outDb
+            }
+            const reference = Math.max(-20, expand, gate)
+            const extra = v("compressor/autoGain") >= 0.5 ? reference - mapDb(reference) : 0
+            const meterWidth = 7
+            const left = PAD, right = width - PAD - meterWidth - 5, top = PAD, bottom = height - PAD
+            const low = -72, high = 6
+            const x = db => left + (right - left) * (db - low) / (high - low)
+            const y = db => bottom - (bottom - top) * (clamp(db, low - 4, high + 2) - low) / (high - low)
+            for (let db = -60; db <= 0; db += 12) {
+                gridLine(context, x(db), top, x(db), bottom)
+                gridLine(context, left, y(db), right, y(db))
+            }
+            gridLine(context, x(low), y(low), x(high), y(high), true)
+            const points = []
+            for (let index = 0; index <= 156; index++) {
+                const inDb = low + index * (high - low) / 156
+                points.push([x(inDb), y(mapDb(inDb) + extra)])
+            }
+            trace(context, points, {fill: bottom})
+            const inDb = card.meters.levelDb
+            if (inDb > low) {dot(context, x(inDb), y(inDb + gainToDb(card.meters.gain)))}
+            caption(context, "0", x(0) - 1, bottom - 2, "right", 0.6)
+            caption(context, "-24", x(-24) - 1, bottom - 2, "right", 0.6)
+            caption(context, "-48", x(-48) - 1, bottom - 2, "right", 0.6)
+            // gain reduction, 0 at the top, -24 dB at the bottom
+            const meterLeft = width - PAD - meterWidth
+            context.fillStyle = "transparent"
+            context.fillRect(meterLeft, top, meterWidth, bottom - top)
+            const reduction = clamp(-gainToDb(card.meters.gain) / 24, 0, 1)
+            context.save()
+            context.shadowColor = ink(0.65)
+            context.shadowBlur = 0
+            context.fillStyle = ink(0.45)
+            context.fillRect(meterLeft + 1, top + 1, meterWidth - 2, (bottom - top - 2) * reduction)
+            context.restore()
+            caption(context, "GR", meterLeft + meterWidth / 2, bottom + 0, "center", 0)
+        },
+        // One axis, 0 Hz in the centre: the input's partials as faint outlines, where the shift puts them as bright
+        // bars, the shift as an arrow along the top. Below 0 Hz a partial is dropped (dimmed), reflected back
+        // above 0 Hz, or, shifting up, the negative-frequency images cross 0 Hz (duplicate).
+        "freq-shifter": (context, width, height, card) => {
+            const shift = card.value("shiftHz"), mode = card.value("reflect")
+            const reflectDown = mode === 1 || mode === 3, duplicateUp = mode === 2 || mode === 3
+            // wide enough for the highest partial (1350 Hz) shifted by the most (+1000 Hz)
+            const left = PAD, right = width - PAD, range = 2500
+            const top = PAD + 16, base = height - PAD - 9
+            context.save()
+            context.beginPath()
+            context.rect(left, 0, right - left, height)
+            context.clip()
+            const x = hz => (left + right) / 2 + (right - left) / 2 * hz / range
+            for (let hz = -2500; hz <= 2500; hz += 500) {gridLine(context, x(hz), PAD, x(hz), base, hz === 0)}
+            gridLine(context, left, base, right, base)
+            for (const hz of [-2000, -1000, 0, 1000, 2000]) {
+                caption(context, hz === 0 ? "0" : `${hz / 1000}k`, x(hz), height - PAD + 1, "center", 0.7)
+            }
+            const tall = base - top
+            const bar = (hz, level, alpha, outline) => {
+                if (hz < -range || hz > range) {return}
+                context.save()
+                context.globalAlpha = alpha
+                if (outline) {
+                    context.strokeStyle = ink(0.5)
+                    context.lineWidth = 0.8
+                    context.strokeRect(x(hz) - 1.5, base - level * tall, 3, level * tall)
+                } else {
+                    context.shadowColor = ink(0.65)
+                    context.shadowBlur = 0
+                    context.fillStyle = ink(0.65)
+                    context.fillRect(x(hz) - 1, base - level * tall, 2, level * tall)
+                }
+                context.restore()
+            }
+            const ROOT = 150
+            for (let n = 1; n <= 9; n++) {
+                const hz = n * ROOT, level = 0.9 / Math.sqrt(n)
+                bar(hz, level, 1, true)
+                const shifted = hz + shift
+                if (shifted >= 0) {
+                    bar(shifted, level, 1, false)
+                } else {
+                    bar(shifted, level, 0.3, false)
+                    if (reflectDown) {bar(-shifted, level, 0.85, false)}
+                }
+                if (duplicateUp && shift - hz > 0) {bar(shift - hz, level, 0.55, false)}
+            }
+            // the shift, from 0 Hz to where 0 Hz goes
+            const y = PAD + 6, from = x(0), to = x(clamp(shift, -range, range))
+            context.save()
+            context.strokeStyle = ink(0.65)
+            context.fillStyle = ink(0.65)
+            context.shadowColor = ink(0.65)
+            context.shadowBlur = 0
+            context.lineWidth = 1
+            context.beginPath()
+            context.moveTo(from, y)
+            context.lineTo(to, y)
+            context.stroke()
+            const direction = Math.sign(shift) || 1
+            context.beginPath()
+            context.moveTo(to + direction * 3, y)
+            context.lineTo(to - direction * 1.5, y - 3)
+            context.lineTo(to - direction * 1.5, y + 3)
+            context.fill()
+            context.restore()
+            // the value beyond the arrow's tip, or before it where it would leave the screen
+            const text = format({text: "shift"}, shift)
+            context.font = "400 6.5px Rubik, sans-serif"
+            const textWidth = context.measureText(text).width
+            const ahead = shift >= 0 ? to + 6 + textWidth <= right - 1 : to - 6 - textWidth >= left + 1
+            const forward = (shift >= 0) === ahead
+            caption(context, text, ahead ? to + direction * 6 : to - direction * 6, y + (ahead ? 2.5 : 9.5),
+                forward ? "left" : "right", 0.9)
+            context.restore()
+        },
+        // the gain reduction over the last seconds, hanging from 0 dB, the limit's reach at -20 dB
+        limiter: (context, width, height, card) => {
+            const history = card.history ?? (card.history = new Float32Array(160))
+            if (card.historyTime !== card.time) {
+                card.historyTime = card.time
+                history.copyWithin(0, 1)
+                history[history.length - 1] = clamp(-gainToDb(card.meters.gain), 0, 24)
+            }
+            // room above 0 dB for its number: a scale's number rests on its value, as if a line carried it
+            const left = PAD, right = width - PAD - 18, top = PAD + 9, bottom = height - PAD - 2
+            const y = db => top + (bottom - top) * db / 24
+            for (const db of [0, 6, 12, 18]) {
+                caption(context, db === 0 ? "0" : `-${db}`, width - PAD, y(db) - 2, "right", 0.8)
+            }
+            const step = (right - left) / (history.length - 1)
+            const points = Array.from(history, (db, index) => [left + index * step, y(db)])
+            // the reduction as a line from 0 dB, no band hanging from the top
+            trace(context, points)
+            const now = history[history.length - 1]
+            dot(context, right, y(now))
+            caption(context, "GR", left, top - 2, "left", 0.8)
+        },
+        // The impulse response on a fixed logarithmic time axis (2 ms to 30 s): the dry hit at the left edge, the early
+        // reflections inside the room time (they move with the room), then the tail decaying by the decay time (RT20,
+        // it grows to the right). Amplitudes on a dB scale (0 to -60 dB), so a long tail stays visible.
+        reverb: (context, width, height, card) => {
+            const rt20 = card.value("rt20"), room = card.value("roomMs") / 1000, early = card.value("early")
+            const dry = card.value("dry"), wet = card.value("wet")
+            const FIRST = 0.002, LAST = 30
+            const left = PAD + 3, right = width - PAD, centre = (PAD + height - 13) / 2, half = centre - PAD - 1
+            const x = seconds => left + (right - left) * Math.log(Math.max(seconds, FIRST) / FIRST) / Math.log(LAST / FIRST)
+            const scale = gain => clamp(1 + gainToDb(gain) / 60, 0, 1)
+            for (const [seconds, text] of [[0.01, "10 ms"], [0.1, "100 ms"], [1, "1 s"], [10, "10 s"]]) {
+                gridLine(context, x(seconds), PAD, x(seconds), height - 13)
+                caption(context, text, x(seconds), height - 5, "center", 0.7)
+            }
+            for (const seconds of [0.003, 0.005, 0.03, 0.05, 0.3, 0.5, 3, 5]) {
+                context.save()
+                context.globalAlpha = 0.5
+                gridLine(context, x(seconds), PAD, x(seconds), height - 13)
+                context.restore()
+            }
+            gridLine(context, left, centre, right, centre, true)
+            // a fixed noise, so the tail does not flicker
+            const noise = index => {
+                const value = Math.sin(index * 12.9898 + 4.1414) * 43758.5453
+                return (value - Math.floor(value)) * 2 - 1
+            }
+            const rate = 20 / rt20
+            context.save()
+            context.strokeStyle = ink(0.4)
+            context.lineWidth = 0.7
+            context.beginPath()
+            const columns = Math.round((right - left) * 1.5)
+            for (let column = 0; column < columns; column++) {
+                const seconds = FIRST * Math.pow(LAST / FIRST, column / columns)
+                if (seconds < room * 0.6) {continue}
+                // the tail fades in over the room time, then decays
+                const onset = clamp((seconds - room * 0.6) / room, 0, 1)
+                const envelope = wet * onset * dbToGain(-rate * Math.max(0, seconds - room))
+                const amplitude = scale(envelope * 0.7) * half * Math.abs(noise(column))
+                const at = x(seconds)
+                context.moveTo(at, centre - amplitude)
+                context.lineTo(at, centre + amplitude * 0.9)
+            }
+            context.stroke()
+            context.restore()
+            const spike = (at, gain, alpha) => {
+                const amplitude = scale(gain) * half
+                if (amplitude <= 0) {return}
+                context.save()
+                context.globalAlpha = alpha
+                context.strokeStyle = ink(0.65)
+                context.shadowColor = ink(0.65)
+                context.shadowBlur = 0
+                context.lineWidth = 1
+                context.beginPath()
+                context.moveTo(at, centre - amplitude)
+                context.lineTo(at, centre + amplitude)
+                context.stroke()
+                context.restore()
+            }
+            for (let index = 0; index < 7; index++) {
+                const seconds = room * (0.1 + index * 0.13 + 0.03 * noise(index + 50))
+                spike(x(seconds), wet * early * 0.5 / (1 + index * 0.5), 0.9)
+            }
+            spike(left - 1, dry, 1)
+            caption(context, "Dry", left + 3, PAD + 6, "left", dry > 0 ? 0.7 : 0.3)
+        },
+        // the Bark-scale spectrum, both channels
+        analyser: (context, width, height, card) => {
+            const left = PAD, right = width - PAD, top = PAD, bottom = height - 12
+            const low = Math.log(20), high = Math.log(20000)
+            const x = hz => left + (right - left) * (Math.log(hz) - low) / (high - low)
+            const y = db => top + (bottom - top) * clamp(-db, 0, 96) / 96
+            for (let decade = 10; decade < 20000; decade *= 10) {
+                for (let n = 1; n < 10; n++) {
+                    const hz = decade * n
+                    if (hz >= 20 && hz <= 20000) {gridLine(context, x(hz), top, x(hz), bottom, false)}
+                }
+            }
+            for (let db = -24; db >= -96; db -= 24) {gridLine(context, left, y(db), right, y(db))}
+            for (const [hz, text] of [[50, "50"], [100, "100"], [200, "200"], [500, "500"], [1000, "1k"], [2000, "2k"], [5000, "5k"], [10000, "10k"]]) {
+                caption(context, text, x(hz), height - 4, "center", 0.75)
+            }
+            for (let db = -24; db >= -72; db -= 24) {caption(context, `${db}`, left + 1, y(db) - 2, "left", 0.55)}
+            const {hz, energy} = card.meters.spectrum
+            // from 20 Hz to 20 kHz exactly, whatever bands the resolution gives: the ends between the bands around them
+            const LOW = 20, HIGH = 20000
+            energy.forEach((band, channel) => {
+                const db = index => 10 * Math.log10(band[index] + 1e-30)
+                const at = frequency => {
+                    const above = hz.findIndex(value => value >= frequency)
+                    if (above <= 0) {return db(above < 0 ? hz.length - 1 : 0)}
+                    const f = Math.log(frequency / hz[above - 1]) / Math.log(hz[above] / hz[above - 1])
+                    return db(above - 1) + (db(above) - db(above - 1)) * f
+                }
+                if (hz.length === 0) {return}
+                const points = [[x(LOW), y(at(LOW))]]
+                for (let index = 0; index < hz.length; index++) {
+                    if (hz[index] > LOW && hz[index] < HIGH) {points.push([x(hz[index]), y(db(index))])}
+                }
+                points.push([x(HIGH), y(at(HIGH))])
+                trace(context, points, channel === 0 ? {fill: bottom} : {alpha: 0.55, width: 1})
+            })
+        }
+    }
+
+    // --- cards --------------------------------------------------------------------------------------------------
+
+    // three knob sizes: the main control, the rest, secondary trims
+    const makeCard = (name, host) => {
+        const effect = EFFECTS[name]
+        // values are the host's (knob positions, steps), in the order of the plugin's parameters
+        const params = new Map(effect.params.map((p, index) => [p.key, {...p, index}]))
+        const values = effect.params.map(p => toHost(p, p.value))
+        const card = {
+            name, effect, values, time: 0,
+            meters: {input: 0, levelDb: -300, gain: 1, phase: 0, spectrum: {hz: [], energy: []}},
+            value: key => {
+                const p = params.get(key)
+                return toEffect(p, values[p.index])
+            }
+        }
+        const element = document.createElement("div")
+        element.className = "card"
+        element.innerHTML = `<div class="screen"><canvas></canvas></div><div class="group"></div>`
+        // the width the plugin declares for its panel (basics.cpp): fixed, not whatever the fonts make of it
+        element.style.width = `${effect.width}px`
+        card.element = element
+        const screen = element.querySelector(".screen")
+        screen.style.width = `${effect.screen}px`
+        const canvas = screen.querySelector("canvas")
+        const context = canvas.getContext("2d")
+
+        const controls = OpenDAWPanel.controls({
+            param: key => params.get(key),
+            get: key => values[params.get(key).index],
+            set: (key, value) => {
+                const p = params.get(key)
+                const next = p.kind === "steps" ? Math.round(clamp(value, p.low, p.high)) : clamp(value, 0, 1)
+                if (values[p.index] === next) {return}
+                values[p.index] = next
+                host.set(p.id, next)
+                controls.update()
+            },
+            text: (key, value) => {
+                const p = params.get(key)
+                return format(p, toEffect(p, value))
+            },
+            host
+        })
+        controls.layout(effect.layout, element.querySelector(".group"))
+        if (effect.corner !== undefined) {controls.corner(effect.corner, screen)}
+        controls.update()
+        // the values a drag is changing are the page's until it ends
+        card.dragging = index => controls.dragging.has(effect.params[index].key)
+
+        card.draw = zoom => {
+            const {width, height} = OpenDAWPanel.fit(canvas, context, zoom)
+            DISPLAYS[name](context, width, height, card)
+        }
+        card.refresh = () => controls.update()
+        return card
+    }
+
+    // --- preview: every card, signals made up here ----------------------------------------------------------------
+
+    const simulate = (card, time, delta) => {
+        const swell = 0.5 + 0.5 * Math.sin(time * 0.9) * Math.sin(time * 0.23 + 1)
+        const beat = Math.pow(1 - (time * 2 % 1), 3)
+        const input = clamp(0.15 + 0.55 * swell + 0.3 * beat, 0, 1)
+        const meters = card.meters
+        meters.input = input
+        switch (card.name) {
+            case "chorus": {
+                const detuneHz = card.value("detune") * 0.45 / card.value("depthMs")
+                meters.phase = (meters.phase + detuneHz * delta * 4) % 1
+                break
+            }
+            case "dynamics":
+            case "limiter": {
+                const levelDb = gainToDb(input) + (card.name === "limiter" ? gainToDb(card.value("inputGain")) : -8)
+                meters.levelDb = levelDb
+                if (card.name === "limiter") {
+                    const over = Math.max(0, levelDb - gainToDb(card.value("outputLimit")))
+                    meters.gain += (dbToGain(-over) - meters.gain) * (over > 0 ? 0.5 : 0.08)
+                } else {
+                    const invRatio = card.value("compressor/invRatio")
+                    const over = Math.max(0, levelDb - card.value("compressor/limitDb"))
+                    const target = dbToGain(over * (invRatio - 1))
+                    meters.gain += (target - meters.gain) * 0.2
+                }
+                break
+            }
+            case "analyser": {
+                const resolution = card.value("barkResolution")
+                const bands = Math.round(24 * resolution)
+                const hz = [], left = [], right = []
+                for (let index = 0; index < bands; index++) {
+                    const bark = index / resolution
+                    const frequency = 1960 * (bark + 0.53) / (26.28 - bark)
+                    if (frequency > 24000) {break}
+                    hz.push(Math.max(1, frequency))
+                    const tilt = -3 * Math.log2(Math.max(frequency, 30) / 100)
+                    let db = -30 + tilt - 6 * (1 - input)
+                    for (const [center, width, gain] of [[110, 0.18, 18], [220, 0.12, 10], [880 + 300 * Math.sin(time * 0.7), 0.1, 12], [3200, 0.3, 8]]) {
+                        db += gain * Math.exp(-Math.pow(Math.log(frequency / center) / width, 2))
+                    }
+                    const noise = Math.sin(index * 12.9898 + Math.floor(time * 20) * 78.233) * 43758.5453
+                    db += 3 * (noise - Math.floor(noise) - 0.5)
+                    left.push(Math.pow(10, db / 10))
+                    right.push(Math.pow(10, (db - 2 - 2 * Math.sin(time + index * 0.05)) / 10))
+                }
+                meters.spectrum = {hz, energy: [left, right]}
+                break
+            }
+        }
+    }
+
+    // the plugin's page always names its effect (#chorus), without one it is the preview
+    const preview = new URL(location).searchParams.has("preview") || location.hash.length < 2
+    const stage = document.getElementById("stage")
+    const cards = []
+    // the plugin's messages (OpenDAWPanel.pluginHost, basics.cpp): values, gestures, the hovered parameter, polls
+    const pluginHost = OpenDAWPanel.pluginHost()
+
+    if (preview) {
+        document.body.classList.add("preview")
+        const shelf = document.createElement("div")
+        shelf.className = "shelf"
+        stage.append(shelf)
+        for (const name of ORDER) {
+            const card = makeCard(name, OpenDAWPanel.quietHost())
+            const device = document.createElement("div")
+            device.className = "device"
+            device.innerHTML = `<div class="caption">${EFFECTS[name].title} · ${EFFECTS[name].width} × 176</div>`
+            device.append(card.element)
+            shelf.append(device)
+            cards.push({card, zoom: 1})
+        }
+        // the content's own width against the width the plugin declares (EFFECTS[...].width, basics.cpp)
+        document.fonts.ready.then(() => cards.forEach(({card}) => {
+            card.element.style.width = "max-content"
+            const content = card.element.offsetWidth
+            card.element.style.width = `${card.effect.width}px`
+            card.element.dataset.content = content
+            if (content > card.effect.width) {console.warn(`${card.name}: content ${content} px, declared ${card.effect.width} px`)}
+        }))
+        let last = performance.now()
+        const frame = now => {
+            const delta = Math.min(0.1, (now - last) / 1000)
+            last = now
+            for (const {card, zoom} of cards) {
+                card.time = now / 1000
+                simulate(card, card.time, delta)
+                card.draw(zoom)
+            }
+            requestAnimationFrame(frame)
+        }
+        document.fonts.ready.then(() => requestAnimationFrame(frame))
+    } else {
+        // the plugin's page: its card, zoomed to the window (1:1 in openDAW's 176 px device panel)
+        const card = makeCard(location.hash.slice(1), pluginHost)
+        stage.append(card.element)
+        let zoom = 1
+        OpenDAWPanel.zoomToWindow(stage, card.effect.width, value => {zoom = value})
+        // STATUS (basics.cpp send_status): the parameter count at 1, the band count at 2, host values (f64) from 8,
+        // then f32 readings: input and output peak, chorus phase, dynamics level (dB), gain, the spectrum
+        const PLUGIN_STATUS = 1
+        addEventListener("message", event => {
+            if (!(event.data instanceof ArrayBuffer)) {return}
+            const view = new DataView(event.data)
+            if (view.byteLength < 8 || view.getUint8(0) !== PLUGIN_STATUS) {return}
+            const count = view.getUint8(1), bands = view.getUint16(2, true)
+            if (count !== card.values.length || view.byteLength < 8 + count * 8 + 20 + bands * 12) {return}
+            let changed = false
+            for (let index = 0; index < count; index++) {
+                if (card.dragging(index)) {continue}
+                const value = view.getFloat64(8 + index * 8, true)
+                if (value !== card.values[index]) {
+                    card.values[index] = value
+                    changed = true
+                }
+            }
+            if (changed) {card.refresh()}
+            const at = 8 + count * 8
+            const meters = card.meters
+            // peaks and gains as the plugin measured them since the last poll, falling back slowly
+            meters.input = Math.max(view.getFloat32(at, true), meters.input * 0.9)
+            meters.phase = view.getFloat32(at + 8, true)
+            const level = view.getFloat32(at + 12, true)
+            meters.levelDb = level > -200 ? level : Math.max(-300, meters.levelDb - 1)
+            const gain = view.getFloat32(at + 16, true)
+            meters.gain = gain <= meters.gain ? gain : meters.gain + (gain - meters.gain) * 0.12
+            if (bands > 0) {
+                const floats = offset => Array.from({length: bands}, (_, band) => view.getFloat32(offset + band * 4, true))
+                const start = at + 20
+                meters.spectrum = {hz: floats(start), energy: [floats(start + bands * 4), floats(start + bands * 8)]}
+            }
+        })
+        const frame = now => {
+            pluginHost.poll()
+            card.time = now / 1000
+            card.draw(zoom)
+            requestAnimationFrame(frame)
+        }
+        document.fonts.ready.then(() => requestAnimationFrame(frame))
+    }
+</script>
+</body>
+</html>

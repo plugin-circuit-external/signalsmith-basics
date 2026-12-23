@@ -41,6 +41,11 @@ struct ChorusSTFX : public BaseEffect {
 	ParamRange depthMs{15};
 	ParamRange detune{5};
 	ParamRange stereo{1};
+
+	// the oscillator's phase (0..1), for a display
+	Sample lfoPhase() const {
+		return phase;
+	}
 	
 	template<class Storage>
 	void state(Storage &storage) {

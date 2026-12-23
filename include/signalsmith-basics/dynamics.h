@@ -121,6 +121,9 @@ struct DynamicsSTFX : public BaseEffect {
 	} timing;
 
 	ParamRange mix{1};
+
+	// for a display: the loudest detector level (dB) and the lowest gain since a reader reset them
+	Sample meterLevelDb = -300, meterGain = 1;
 	
 	DynamicsSTFX(double autoGainRefDb=-20) : autoGainRefDb(autoGainRefDb) {}
 
@@ -239,11 +242,13 @@ struct DynamicsSTFX : public BaseEffect {
 			
 			Sample gain = std::pow(10, (outDb - inDb)/20);
 			gateIsOpen = (gain >= Sample(1e-30));
+			meterLevelDb = std::max(meterLevelDb, inDb);
 			if (!gateIsOpen) gain = 0;
 			
 			smoothedGain1 += (gain - smoothedGain1)*result.slew;
 			smoothedGain2 += (smoothedGain1 - smoothedGain2)*result.slew;
 			
+			meterGain = std::min(meterGain, smoothedGain2);
 			gain = 1 + smoothedMix.at(i)*(smoothedGain2 - 1);
 
 			for (int c = 0; c < int(channels); ++c) {

@@ -30,6 +30,9 @@ struct LimiterSTFX : public BaseEffect {
 
 	ParamStepped smoothingStages{1};
 	ParamRange linkChannels{0.5};
+
+	// for a display: the lowest gain since a reader reset it
+	Sample meterGain = 1;
 	
 	LimiterSTFX(double maxDelayMs=100) : maxDelayMs(maxDelayMs) {}
 
@@ -178,6 +181,7 @@ struct LimiterSTFX : public BaseEffect {
 				// smooth envelope gain
 				auto &envelope = channelEnvelopes[c];
 				gain = envelope(gain);
+				meterGain = std::min(meterGain, gain);
 				if (sqrtWet > Sample(1e-30)) {
 					gain += (std::sqrt(gain) - gain)*sqrtWet;
 					gain = std::min(gain, channelGains[c]);

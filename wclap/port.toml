@@ -1,0 +1,9 @@
+title = "Signalsmith Basics"
+description = "Seven small effects: chorus, crunch, frequency shifter, limiter, reverb, analyser and dynamics"
+authors = ["Signalsmith Audio"]
+license = "MIT"
+
+[upstream]
+repository = "https://github.com/Signalsmith-Audio/basics"
+commit = "369e906e03760ec219d07b06fa06dc4fd099f377"
+changes = "Built for WebAssembly, with the editor as a separate web module."

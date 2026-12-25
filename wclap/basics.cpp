@@ -396,6 +396,7 @@ struct Basics {
     const clap_host_t *host;
     opendaw::PageHost page; // the host's params, state, webview and hovered parameter
     const clap_host_latency_t *host_latency;
+    const clap_host_params_t *host_params;
     const Effect *effect;
     Engine *engine;
     std::atomic<double> values[MAX_PARAMS]; // host values
@@ -462,6 +463,7 @@ static bool basics_init(const clap_plugin_t *plugin) {
     const clap_host_t *host = self->host;
     self->page.init(host);
     self->host_latency = static_cast<const clap_host_latency_t *>(host->get_extension(host, CLAP_EXT_LATENCY));
+    self->host_params = static_cast<const clap_host_params_t *>(host->get_extension(host, CLAP_EXT_PARAMS));
     return true;
 }
 
@@ -989,6 +991,7 @@ static bool state_load(const clap_plugin_t *plugin, const clap_istream_t *stream
         apply_values(self);
         check_latency(self);
     }
+    if (any && self->host_params != nullptr) {self->host_params->rescan(self->host, CLAP_PARAM_RESCAN_VALUES);}
     return reader.ok || any;
 }
 
